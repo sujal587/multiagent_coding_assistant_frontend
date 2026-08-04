@@ -108,7 +108,6 @@ export default function App() {
     if (e) e.preventDefault();
     if (!taskInput.trim()) return;
 
-    // Generate User-Scoped Optimized Thread ID
     const userPrefix = user?.email ? user.email.split('@')[0].replace(/[^a-zA-Z0-9]/g, '_') : 'guest';
     const threadId = `usr_${userPrefix}_th_${Date.now().toString(36)}`;
     setCurrentThreadId(threadId);
@@ -122,21 +121,27 @@ export default function App() {
       created: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
 
-    const updatedHistory = [newTaskEntry, ...tasksHistory.filter((t) => t.id !== threadId)];
-    saveTasksHistory(updatedHistory);
-
+    saveTasksHistory([newTaskEntry, ...tasksHistory.filter((t) => t.id !== threadId)]);
     setLoading(true);
     setStatus('running');
     setFinalScript('');
     setCodes({});
     setSandboxOutput(null);
-    addLog(`Initiating user-scoped multi-agent execution pipeline (Thread: ${threadId})...`, 'info');
+    addLog(`🚀 Initiating SSE streaming pipeline (Thread: ${threadId})...`, 'info');
     if (user?.email) addLog(`Authenticated User: ${user.name} (${user.email})`, 'info');
     addLog(`Task: "${taskInput.trim()}"`, 'info');
     if (repoUrl.trim()) addLog(`Target Repo: ${repoUrl.trim()}`, 'info');
 
+    const agentLabels = {
+      repo_ingest: '📦 Repo Ingest', planner: '🗺️ Planner',
+      retrieval: '🔍 Retrieval (Hybrid RAG)', coder: '💻 Coder',
+      reviewer: '🔎 Reviewer', debugger: '🐛 Debugger',
+      testing: '🧪 Testing (Sandbox)', merger: '🔗 Merger',
+      approval: '⏸️ Approval Gate', github_pr: '🚀 GitHub PR Agent',
+    };
+
     try {
-      const response = await fetch(`${API_BASE}/run`, {
+      const response = await fetch(`${API_BASE}/run/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -150,58 +155,72 @@ export default function App() {
         }),
       });
 
-      let data = {};
-      try {
-        data = await response.json();
-      } catch (jsonErr) {
-        data = { status: 'failed', error: `Server returned non-JSON response (${response.status})` };
-      }
+      if (!response.ok) throw new Error(`HTTP ${response.status} — ${response.statusText}`);
 
-      setLoading(false);
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
 
-      if (!response.ok || data.status === 'failed') {
-        setStatus('failed');
-        addLog(`❌ Backend Error: ${data.error || 'Execution failed'}`, 'error');
-        saveTasksHistory(prev => prev.map(t => t.id === threadId ? { ...t, status: 'Failed' } : t));
-        return;
-      }
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop();
 
-      const generatedCode = data.final_script || (data.codes ? Object.values(data.codes).join('\n\n') : '');
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue;
+          let event;
+          try { event = JSON.parse(line.slice(6)); } catch { continue; }
 
-      if (data.status === 'needs_approval') {
-        setStatus('needs_approval');
-        setApprovalReason(data.reason || 'Potentially dangerous code action detected.');
-        setFinalScript(generatedCode);
-        addLog(`⚠️ Human approval required: ${data.reason}`, 'warn');
-        saveTasksHistory(prev => prev.map(t => t.id === threadId ? { ...t, status: 'Approval Required' } : t));
-      } else if (data.status === 'done') {
-        setStatus('done');
-        setCodes(data.codes || {});
-        setFinalScript(generatedCode);
-        setPrUrl(data.pr_url || '');
-        if (data.execution_status) {
-          setSandboxOutput({
-            status: data.execution_status,
-            stdout: data.execution_stdout || '',
-            stderr: data.execution_stderr || '',
-            execution_time_ms: data.execution_time_ms || 0,
-          });
+          if (event.type === 'stream_start') {
+            addLog(`📡 Stream connected — pipeline started`, 'info');
+          } else if (event.type === 'agent_start') {
+            addLog(`▶ ${agentLabels[event.agent] || event.agent} started...`, 'info');
+          } else if (event.type === 'agent_end') {
+            addLog(`✅ ${agentLabels[event.agent] || event.agent} completed`, 'success');
+          } else if (event.type === 'subtasks') {
+            addLog(`📋 Planner created ${Object.keys(event.data || {}).length} subtask(s)`, 'info');
+          } else if (event.type === 'code_generated') {
+            addLog(`💾 Coder generated ${event.count} code file(s)`, 'info');
+          } else if (event.type === 'needs_approval') {
+            setLoading(false);
+            setStatus('needs_approval');
+            setApprovalReason(event.reason || 'Potentially dangerous code action detected.');
+            setFinalScript(event.final_script || '');
+            addLog(`⚠️ Human approval required: ${event.reason}`, 'warn');
+            addLog(`⏱️ Pipeline ran for ${(event.pipeline_time_ms / 1000).toFixed(1)}s`, 'info');
+            saveTasksHistory(prev => prev.map(t => t.id === threadId ? { ...t, status: 'Approval Required' } : t));
+          } else if (event.type === 'done') {
+            setLoading(false);
+            setStatus('done');
+            const generatedCode = event.final_script || (event.codes ? Object.values(event.codes).join('\n\n') : '');
+            setCodes(event.codes || {});
+            setFinalScript(generatedCode);
+            setPrUrl(event.pr_url || '');
+            if (event.execution_status) {
+              setSandboxOutput({ status: event.execution_status, stdout: event.execution_stdout || '', stderr: event.execution_stderr || '', execution_time_ms: event.execution_time_ms || 0 });
+            }
+            addLog('✅ Multi-agent pipeline completed successfully!', 'success');
+            addLog(`⏱️ Total pipeline time: ${(event.pipeline_time_ms / 1000).toFixed(1)}s`, 'info');
+            if (event.pr_url) addLog(`🔗 GitHub PR created: ${event.pr_url}`, 'success');
+            saveTasksHistory(prev => prev.map(t => t.id === threadId ? { ...t, status: 'Completed', finalScript: generatedCode, prUrl: event.pr_url || '' } : t));
+          } else if (event.type === 'error') {
+            setLoading(false);
+            setStatus('failed');
+            addLog(`❌ Pipeline error: ${event.message}`, 'error');
+            saveTasksHistory(prev => prev.map(t => t.id === threadId ? { ...t, status: 'Failed' } : t));
+          }
         }
-        addLog('✅ Multi-agent task execution completed successfully.', 'success');
-        if (data.pr_url) {
-          addLog(`🔗 GitHub PR created: ${data.pr_url}`, 'success');
-        }
-        saveTasksHistory(prev => prev.map(t => t.id === threadId ? { ...t, status: 'Completed', finalScript: generatedCode, prUrl: data.pr_url || '' } : t));
-      } else {
-        setStatus('idle');
       }
     } catch (error) {
       setLoading(false);
       setStatus('failed');
-      addLog(`Backend network error: ${error.message}`, 'error');
+      addLog(`❌ Stream connection error: ${error.message}`, 'error');
       saveTasksHistory(prev => prev.map(t => t.id === threadId ? { ...t, status: 'Failed' } : t));
     }
   };
+
 
   const handleApprove = async (approved) => {
     setLoading(true);

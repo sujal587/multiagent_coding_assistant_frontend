@@ -3,6 +3,7 @@ import { Terminal, Search } from 'lucide-react';
 
 export default function LiveLogs({ logs = [] }) {
   const [filter, setFilter] = useState('');
+  const logsContainerRef = useRef(null);
   const logsEndRef = useRef(null);
 
   useEffect(() => {
@@ -25,7 +26,9 @@ export default function LiveLogs({ logs = [] }) {
         </span>
       </div>
 
-      <div style={{
+      <div
+        ref={logsContainerRef}
+        style={{
         flex: 1,
         backgroundColor: '#000000',
         border: '1px solid var(--border-color)',
