@@ -2,10 +2,12 @@ import React, { useEffect, useRef } from 'react';
 import { Terminal, Trash2 } from 'lucide-react';
 
 export default function LogTerminal({ logs = [], onClear }) {
-  const terminalEndRef = useRef(null);
+  const containerRef = useRef(null);
 
   useEffect(() => {
-    terminalEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (containerRef.current) {
+      containerRef.current.scrollTop = containerRef.current.scrollHeight;
+    }
   }, [logs]);
 
   return (
@@ -27,7 +29,9 @@ export default function LogTerminal({ logs = [], onClear }) {
         </button>
       </div>
 
-      <div style={{
+      <div
+        ref={containerRef}
+        style={{
         flex: 1,
         background: '#070913',
         padding: '12px 16px',

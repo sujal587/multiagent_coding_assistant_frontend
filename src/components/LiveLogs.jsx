@@ -7,7 +7,9 @@ export default function LiveLogs({ logs = [] }) {
   const logsEndRef = useRef(null);
 
   useEffect(() => {
-    logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (logsContainerRef.current) {
+      logsContainerRef.current.scrollTop = logsContainerRef.current.scrollHeight;
+    }
   }, [logs]);
 
   const filteredLogs = logs.filter((l) =>
